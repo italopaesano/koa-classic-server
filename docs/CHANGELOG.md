@@ -15,6 +15,13 @@ The `5.3.2` package was published to npm from an outdated checkout: it carries t
 new version number but the code of `5.3.1`. **Upgrade to `5.3.3`**, which contains
 the change described under 5.3.2 below. The `v5.3.2` tag on GitHub is not affected.
 
+### 🔒 Security — stricter file name matching on macOS and Windows
+
+Options that select files by name are now applied more consistently on macOS and
+Windows. **Upgrading is recommended for all users on those systems.** Nothing
+changes on Linux, no option or default changed, and no configuration change is
+needed.
+
 ### 🧪 CI
 
 - Node 26 added to the test matrix on Linux, Windows and macOS.

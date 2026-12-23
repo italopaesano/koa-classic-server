@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.3.3] - 2026-12-23
+
+### 🔒 Security — the 5.3.2 package on npm does not contain its fix
+
+The `5.3.2` package was published to npm from an outdated checkout: it carries the
+new version number but the code of `5.3.1`. **Upgrade to `5.3.3`**, which contains
+the change described under 5.3.2 below. The `v5.3.2` tag on GitHub is not affected.
+
+### 🧪 CI
+
+- Node 26 added to the test matrix on Linux, Windows and macOS.
+
 ## [5.3.2] - 2026-12-23
 
 ### 🔒 Security — stricter request URL handling

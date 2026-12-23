@@ -1,18 +1,18 @@
 # Continuous integration: runs the full test suite on every push to main and
 # on every pull request.
 #
-# Matrix: Node 20 / 22 / 24 (everything `engines: >=20` declares, plus the
-# next LTS) on ubuntu; Node 22 / 24 on windows; Node 20 / 22 / 24 on macOS.
+# Matrix: Node 20 / 22 / 24 / 26 (every LTS line `engines: >=20` declares) on
+# ubuntu and macOS; Node 22 / 24 / 26 on windows.
 # All legs are blocking (macOS was informational for one run, seen green, then
 # promoted).
 #
 # Why Node 20 is excluded on WINDOWS: the product code passes there (the
-# Windows Node 22/24 legs are green), but on Node 20 the test suite's
+# Windows Node 22+ legs are green), but on Node 20 the test suite's
 # afterEach/afterAll `fs.rmSync(dir, { recursive: true })` teardown flakes with
 # EPERM/ENOTEMPTY — a lingering file handle (keep-alive socket holding a served
 # ReadStream) that Node 22+ releases in time and Node 20 does not. That is a
 # test-teardown quirk of old Node on Windows, not a middleware bug. Node 20
-# stays fully covered on Linux; Windows is covered on the two current stable
+# stays fully covered on Linux; Windows is covered on the current LTS
 # lines. Revisit if Node 20 Windows teardown is ever made deterministic.
 #
 # Why macOS is worth adding: it exercises the `darwin` half of the
@@ -76,11 +76,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [20, 22, 24]
+        node: [20, 22, 24, 26]
         os: [ubuntu-latest, windows-latest, macos-latest]
         exclude:
           # Test-teardown flakiness on old Node + Windows (see header comment);
-          # product coverage on Windows is provided by the Node 22/24 legs.
+          # product coverage on Windows is provided by the Node 22+ legs.
           - { os: windows-latest, node: 20 }
 
     steps:

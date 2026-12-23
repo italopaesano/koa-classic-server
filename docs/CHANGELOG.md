@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.3.2] - 2026-12-23
+
+### 🔒 Security — stricter request URL handling
+
+Request URLs are now parsed and matched more strictly. **Upgrading is recommended
+for all users.** No option or default changed, and no configuration change is
+needed. Some requests that used to be tolerated are now rejected with
+`400 Bad Request` or passed on to the next middleware.
+
 ## [5.3.1] - 2026-09-01
 
 ### 🔒 Fixed — a malformed `hidden` configuration failed OPEN, in silence

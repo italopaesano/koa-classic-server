@@ -662,6 +662,18 @@ function getDirentType(dirent) {
 // "1x" as 1 (see the strict-validation note inside parseRangeHeader).
 const _RANGE_DIGITS_RE = /^\d+$/;
 
+// Parses a request target (ctx.url / ctx.originalUrl) into a URL of which only
+// .pathname and .search are meaningful: the origin is a fixed placeholder, so the
+// path depends on the request target alone. Throws on a target that does not start
+// at the path (origin-form, RFC 9112 §3.2.1; an empty path or a bare query are
+// accepted because rewriting middleware produces them) — callers answer 400.
+function parseRequestTarget(target) {
+    if (target !== '' && !/^[/?#]/.test(target)) {
+        throw new TypeError('Invalid request target');
+    }
+    return new URL('http://localhost' + target);
+}
+
 /**
  * Parse a "Range: bytes=..." header against a known file size.
  * Only single ranges are supported; multi-range requests are treated as invalid.
@@ -2388,10 +2400,8 @@ module.exports = function koaClassicServer(
             return;
         }
 
-        // Construct full URL based on useOriginalUrl option
+        // Request target to resolve, based on useOriginalUrl option
         const urlToUse = options.useOriginalUrl ? ctx.originalUrl : ctx.url;
-        const _origin  = ctx.protocol + '://' + ctx.host;
-        const fullUrl  = _origin + urlToUse;
 
         // Whether the client's request path ends with "/" — captured from the
         // raw originalUrl BEFORE the trailing slash is stripped for URL parsing
@@ -2400,15 +2410,18 @@ module.exports = function koaClassicServer(
         // it is already canonical and never redirects.
         const _rawOriginalPath = ctx.originalUrl.split('?')[0];
         const _pathEndsWithSlash = _rawOriginalPath.endsWith('/');
-        // Parse the request URL. `new URL()` throws on an invalid Host header
-        // (e.g. "Host: bad host") — reject as 400 rather than letting it surface as 500.
+
+        // An invalid Host header (e.g. "Host: bad host") is a 400 (RFC 9112 §3.2).
+        // It is validated only, never combined with the request target.
+        if (/[/\\?#]/.test(ctx.host) || !URL.canParse('http://' + (ctx.host || 'localhost'))) {
+            sendBadRequest(ctx);
+            return;
+        }
+
+        // Parse the request URL — a malformed target is a 400, not a 500.
         let pageHref = '';
         try {
-            if (fullUrl.charAt(fullUrl.length - 1) === '/') {
-                pageHref = new URL(fullUrl.slice(0, -1));
-            } else {
-                pageHref = new URL(fullUrl);
-            }
+            pageHref = parseRequestTarget(urlToUse.endsWith('/') ? urlToUse.slice(0, -1) : urlToUse);
         } catch {
             sendBadRequest(ctx);
             return;
@@ -2439,7 +2452,7 @@ module.exports = function koaClassicServer(
         }
 
         // Check reserved URLs (first level only)
-        if (Array.isArray(options.urlsReserved) && options.urlsReserved.length > 0) {
+        if (options.urlsReserved.length > 0) {
             const a_pathnameOutPrefix = pageHrefOutPrefix.pathname.split("/");
             for (const value of options.urlsReserved) {
                 if (a_pathnameOutPrefix[1] === value.substring(1)) {
@@ -2447,6 +2460,39 @@ module.exports = function koaClassicServer(
                     return;
                 }
             }
+        }
+
+        // Decode and normalize the path (the traversal check on the result is below)
+        let requestedPath = "";
+        if (pageHrefOutPrefix.pathname === "/") {
+            requestedPath = "";
+        } else {
+            // decodeURIComponent() throws URIError on malformed percent-encoding
+            // (e.g. "/%", "/%zz", a truncated UTF-8 sequence) — reject as 400
+            // rather than letting it surface as an unhandled 500.
+            try {
+                requestedPath = decodeURIComponent(pageHrefOutPrefix.pathname);
+            } catch {
+                sendBadRequest(ctx);
+                return;
+            }
+        }
+
+        // Null byte guard: path.normalize() throws ERR_INVALID_ARG_VALUE for paths
+        // containing \0. Reject early with 400 Bad Request before it reaches fs calls.
+        if (requestedPath.includes('\0')) {
+            sendBadRequest(ctx);
+            return;
+        }
+
+        const normalizedPath = path.normalize(requestedPath);
+
+        // Reserved URLs again, on the decoded and normalized path: the one that
+        // actually selects the file. The check above stays, so a reserved path is
+        // handed to next() even when its remainder is malformed.
+        if (options.urlsReserved.some(value => value.substring(1) === normalizedPath.split(path.sep)[1])) {
+            await next();
+            return;
         }
 
         // From this point on the middleware OWNS the request: every early
@@ -2458,29 +2504,6 @@ module.exports = function koaClassicServer(
         // downstream middleware are NOT masked — they never reach this try.
         try {
             // Path traversal protection: build and validate safe file path
-            let requestedPath = "";
-            if (pageHrefOutPrefix.pathname === "/") {
-                requestedPath = "";
-            } else {
-                // decodeURIComponent() throws URIError on malformed percent-encoding
-                // (e.g. "/%", "/%zz", a truncated UTF-8 sequence) — reject as 400
-                // rather than letting it surface as an unhandled 500.
-                try {
-                    requestedPath = decodeURIComponent(pageHrefOutPrefix.pathname);
-                } catch {
-                    sendBadRequest(ctx);
-                    return;
-                }
-            }
-
-            // Null byte guard: path.normalize() throws ERR_INVALID_ARG_VALUE for paths
-            // containing \0. Reject early with 400 Bad Request before it reaches fs calls.
-            if (requestedPath.includes('\0')) {
-                sendBadRequest(ctx);
-                return;
-            }
-
-            const normalizedPath = path.normalize(requestedPath);
             const fullPath = path.join(normalizedRootDir, normalizedPath);
 
             // Security check: ensure resolved path is within rootDir. Uses the shared
@@ -2539,7 +2562,7 @@ module.exports = function koaClassicServer(
                     // client input: 400 Bad Request, not an unhandled error.
                     let originalUrlObj;
                     try {
-                        originalUrlObj = new URL(_origin + ctx.originalUrl);
+                        originalUrlObj = parseRequestTarget(ctx.originalUrl);
                     } catch {
                         sendBadRequest(ctx);
                         return;
@@ -2685,7 +2708,7 @@ module.exports = function koaClassicServer(
                     // redirect). .pathname keeps urlPrefix and percent-encoding.
                     let originalUrlObj;
                     try {
-                        originalUrlObj = new URL(_origin + ctx.originalUrl);
+                        originalUrlObj = parseRequestTarget(ctx.originalUrl);
                     } catch {
                         sendBadRequest(ctx);
                         return;

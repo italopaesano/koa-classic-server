@@ -505,8 +505,8 @@ async function tryRenderTemplate(ctx, next, filePath, rawBuffer, templateOpts, l
     // suffixes ('.ejs'; compound forms like '.html.ejs' match too). The length
     // guard preserves the historical dotfile behavior: a file named exactly
     // '.ejs' has no extension and never matches.
-    const baseName = path.basename(filePath);
-    if (!templateOpts.ext.some((ext) => baseName.length > ext.length && baseName.endsWith(ext))) return false;
+    const baseName = foldName(path.basename(filePath));
+    if (!templateOpts.ext.some((ext) => baseName.length > ext.length && baseName.endsWith(foldName(ext)))) return false;
 
     // RFC 9110 §9.3.2: HEAD must mirror GET (same status + headers, no body). The
     // user's render is run exactly as for GET — by presenting ctx.method as GET for
@@ -661,6 +661,16 @@ function getDirentType(dirent) {
 // Range start/end/suffix must be pure digit runs: parseInt alone would accept
 // "1x" as 1 (see the strict-validation note inside parseRangeHeader).
 const _RANGE_DIGITS_RE = /^\d+$/;
+
+// Case-insensitive path comparison on filesystems that are case-insensitive by
+// default (APFS/HFS+ on macOS, NTFS on Windows).
+const _caseInsensitiveFS = process.platform === 'darwin' || process.platform === 'win32';
+
+// Comparison key for a file name: spellings that open the same file on a
+// case-insensitive filesystem share one key. Identity on the other platforms.
+function foldName(name) {
+    return _caseInsensitiveFS ? name.normalize('NFC').toUpperCase().toLowerCase() : name;
+}
 
 // Parses a request target (ctx.url / ctx.originalUrl) into a URL of which only
 // .pathname and .search are meaningful: the origin is a fixed placeholder, so the
@@ -1062,7 +1072,8 @@ module.exports = function koaClassicServer(
                                // requests — mutating it corrupts other responses.
             ext: [], // Extension suffixes handled by template.render, e.g. ['.ejs'].
                      // Preferred form WITH the leading dot; 'ejs' is equivalent (V5).
-                     // Matched as a SUFFIX of the file name (case-sensitive), so
+                     // Matched as a SUFFIX of the file name (case-sensitive,
+                     // except on macOS and Windows), so
                      // compound extensions work too: ['.html.ejs'] targets only
                      // page.html.ejs-style files.
             renderTimeout: 30000, // Max ms allowed for template.render (number ≥ 0; 0 = disabled).
@@ -1642,17 +1653,21 @@ module.exports = function koaClassicServer(
     // RegExp patterns are tested directly; string patterns go through `globMatch`.
     // Non-string non-RegExp entries are ignored (defensive — config validation should reject them).
     function matchesPatternList(value, patterns, globMatch) {
+        // A pattern matches the name as spelled or, on a case-insensitive
+        // filesystem, its folded key. A RegExp is never rewritten: it is only
+        // tested against the lower-case key as well.
+        const folded = foldName(value);
         for (const pattern of patterns) {
             if (pattern instanceof RegExp) {
-                if (pattern.test(value)) return true;
+                if (pattern.test(value) || (_caseInsensitiveFS && pattern.test(folded))) return true;
             } else if (typeof pattern === 'string') {
-                if (globMatch(value, pattern)) return true;
+                if (globMatch(value, pattern) || (_caseInsensitiveFS && globMatch(folded, foldName(pattern)))) return true;
             }
         }
         return false;
     }
 
-    // Match against a list using filename-glob semantics (case-sensitive, no path component).
+    // Match against a list using filename-glob semantics (no path component).
     function matchesNameList(name, patterns) {
         return matchesPatternList(name, patterns, nameGlobMatch);
     }
@@ -2038,11 +2053,8 @@ module.exports = function koaClassicServer(
         }
     }
 
-    // Case-insensitive path comparison on filesystems that are case-insensitive by
-    // default (APFS/HFS+ on macOS, NTFS on Windows) — otherwise a casing mismatch
-    // between realRootDir and a resolved path would produce spurious 404s.
-    const _caseInsensitiveFS = process.platform === 'darwin' || process.platform === 'win32';
-
+    // Case-insensitive where the filesystem is — otherwise a casing mismatch between
+    // realRootDir and a resolved path would produce spurious 404s.
     function _isWithinRoot(resolved, root) {
         if (_caseInsensitiveFS) {
             resolved = resolved.toLowerCase();
@@ -2490,7 +2502,7 @@ module.exports = function koaClassicServer(
         // Reserved URLs again, on the decoded and normalized path: the one that
         // actually selects the file. The check above stays, so a reserved path is
         // handed to next() even when its remainder is malformed.
-        if (options.urlsReserved.some(value => value.substring(1) === normalizedPath.split(path.sep)[1])) {
+        if (options.urlsReserved.some(value => foldName(value.substring(1)) === foldName(normalizedPath).split(path.sep)[1])) {
             await next();
             return;
         }
@@ -3462,7 +3474,7 @@ module.exports = function koaClassicServer(
                             }
 
                             const mimeType = effectiveType === 2 ? "DIR" : (mime.lookup(itemPath) || 'unknown');
-                            const isReserved = pageHrefOutPrefix.pathname === '/' && options.urlsReserved.includes('/' + s_name) && (effectiveType === 2 || type === 3);
+                            const isReserved = pageHrefOutPrefix.pathname === '/' && options.urlsReserved.some(value => foldName(value) === foldName('/' + s_name)) && (effectiveType === 2 || type === 3);
 
                             return {
                                 name: s_name,

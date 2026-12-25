@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.3.4] - 2026-12-25
+
+### 🔒 Security — stricter file responses and directory listings
+
+Static responses and the links in directory listings are generated more strictly, and
+only regular files are served. **Upgrading is recommended for all users.** No option or
+default changed, and no configuration change is needed.
+
 ## [5.3.3] - 2026-12-23
 
 ### 🔒 Security — the 5.3.2 package on npm does not contain its fix

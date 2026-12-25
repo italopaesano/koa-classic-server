@@ -2762,6 +2762,11 @@ module.exports = function koaClassicServer(
                 const listing = await show_dir(toOpen, ctx);
                 if (listing !== undefined) ctx.body = listing;
                 return;
+            } else if (!stat.isFile()) {
+                // FIFO, socket or device: opening one can block a threadpool thread
+                // forever, and a few of them would stop every disk operation.
+                await sendErrorPage(ctx, 404);
+                return;
             } else {
                 // Canonical trailing-slash 404 (V4): a trailing slash means
                 // "directory", but this path resolved to a FILE — a file is only
@@ -3190,12 +3195,12 @@ module.exports = function koaClassicServer(
                                 }
                             } else {
                                 ctx.set('Content-Length', String(fileStat.size));
-                                if (ctx.method !== 'HEAD') {
+                                if (ctx.method !== 'HEAD' && fileStat.size > 0) {
                                     // Pre-open (register #5): if the disk is failing hard
                                     // enough that the identity fallback cannot even open the
                                     // file, the client gets a clean 404 instead of a torn
                                     // socket.
-                                    const src = await openBodyStream(ctx, toOpen);
+                                    const src = await openBodyStream(ctx, toOpen, { start: 0, end: fileStat.size - 1 });
                                     if (!src) return;
                                     src.on('error', (streamErr) => {
                                         _logger.error('Stream error:', streamErr);
@@ -3246,11 +3251,13 @@ module.exports = function koaClassicServer(
                     }
                 } else {
                     ctx.set('Content-Length', String(fileStat.size));
-                    if (ctx.method !== 'HEAD') {
+                    if (ctx.method !== 'HEAD' && fileStat.size > 0) {
                         // Pre-open (register #5): an open-time failure (file vanished
                         // after the stat, EACCES, EIO) becomes a clean 404 instead of
                         // an ECONNRESET after respond() owns the body.
-                        const src = await openBodyStream(ctx, toOpen);
+                        // Bounded to the declared length: a file that grows while it is
+                        // being sent must not write past its own Content-Length.
+                        const src = await openBodyStream(ctx, toOpen, { start: 0, end: fileStat.size - 1 });
                         if (!src) return;
                         // Mid-flight errors only from here on (Koa 3 tears the socket
                         // down): log on the operator's logger.
@@ -3259,7 +3266,7 @@ module.exports = function koaClassicServer(
                         });
                         ctx.body = src;
                     } else {
-                        // HEAD: body assignment resets Content-Length — restore after
+                        // HEAD or empty file: body assignment resets Content-Length — restore after
                         ctx.body = Buffer.alloc(0);
                         ctx.set('Content-Length', String(fileStat.size));
                     }
@@ -3324,9 +3331,11 @@ module.exports = function koaClassicServer(
             // to exactly one trailing slash: the pathname was slash-stripped
             // for URL parsing, and linking the canonical /dir/ form spares a
             // 301 redirect hop on every sort/pagination click.
-            const baseUrl = pageHref.pathname.endsWith('/')
-                ? pageHref.pathname
-                : pageHref.pathname + '/';
+            // Leading slashes are collapsed: "//host/…" in an href is another origin.
+            const _listingBasePath = pageHref.pathname.replace(/^\/+/, '/');
+            const baseUrl = _listingBasePath.endsWith('/')
+                ? _listingBasePath
+                : _listingBasePath + '/';
 
             // Preserves sort/order while overriding `page`; omits page when 0.
             function buildQueryUrl(targetPage) {
@@ -3381,7 +3390,7 @@ module.exports = function koaClassicServer(
             // (previously the parent of /sub/ was even the bare origin).
             if (pageHrefOutPrefix.pathname !== "/") {
                 // Build parent directory URL without query parameters
-                const a_pD = pageHref.pathname.split("/");
+                const a_pD = _listingBasePath.split("/");
                 a_pD.pop();
                 const joined = a_pD.join("/");
                 const parentDirectory = joined === "" ? "/" : joined + "/";
@@ -3395,7 +3404,6 @@ module.exports = function koaClassicServer(
             } else {
                 // PATH-ABSOLUTE (#6): entry hrefs carry no origin either — the
                 // browser resolves them against the page's real origin/scheme.
-                const _listingBasePath = pageHref.pathname;
                 const _listingPrefixPath = options.urlPrefix; // "" without a prefix
 
                 // Collect item data with stat I/O in parallel (batched to avoid
